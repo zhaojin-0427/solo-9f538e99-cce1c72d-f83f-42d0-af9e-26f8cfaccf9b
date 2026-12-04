@@ -171,6 +171,32 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .stage.empty .layer { display: none; }
 .stage:not(.empty) .stage-placeholder { display: none; }
+.stage:not(.empty) { cursor: crosshair; }
+
+/* Rubber band for the patch box: floats above both layers, never intercepts
+   pointer events, and is positioned in stage (CSS) pixels by app.js. */
+.selection {
+  position: absolute;
+  display: none;
+  border: 2px dashed var(--accent);
+  background: rgba(224, 164, 88, 0.14);
+  box-shadow: 0 0 0 1px rgba(20, 23, 28, 0.6) inset;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.patch-row { margin-top: 12px; }
+
+#export-patch {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+  color: #0d1a22;
+  font-weight: 700;
+}
+
+#retry-patch { border-color: var(--error); color: var(--error); }
+
+.patch-state { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .transform-info {
   display: flex;

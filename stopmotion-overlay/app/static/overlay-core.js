@@ -172,6 +172,60 @@
     };
   }
 
+  // ---------- patch-rectangle geometry (reference-frame pixel space) --------
+
+  function clampNum(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  // Axis-aligned rectangle from two corner points, optionally intersected with
+  // image bounds ({width, height}). Returns {x, y, w, h}; w/h may be 0.
+  function normalizeRect(a, b, bounds) {
+    let x0 = Math.min(a.x, b.x);
+    let x1 = Math.max(a.x, b.x);
+    let y0 = Math.min(a.y, b.y);
+    let y1 = Math.max(a.y, b.y);
+    if (bounds) {
+      x0 = clampNum(x0, 0, bounds.width);
+      x1 = clampNum(x1, 0, bounds.width);
+      y0 = clampNum(y0, 0, bounds.height);
+      y1 = clampNum(y1, 0, bounds.height);
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  // Intersect a rectangle with image bounds. Returns null when nothing usable
+  // (under one pixel on either axis) remains.
+  function clampRectToBounds(rect, width, height) {
+    const out = normalizeRect(
+      { x: rect.x, y: rect.y },
+      { x: rect.x + rect.w, y: rect.y + rect.h },
+      { width, height }
+    );
+    if (out.w < 1 || out.h < 1) return null;
+    return out;
+  }
+
+  // Snap a rectangle to the reference frame's original pixel grid: each edge
+  // rounds to the nearest whole pixel. Returns null when the snapped rectangle
+  // is smaller than one pixel on either axis.
+  function snapRectToGrid(rect) {
+    const x0 = Math.round(rect.x);
+    const y0 = Math.round(rect.y);
+    const x1 = Math.round(rect.x + rect.w);
+    const y1 = Math.round(rect.y + rect.h);
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w < 1 || h < 1) return null;
+    return { x: x0, y: y0, w, h };
+  }
+
+  // Download filename carrying the box's top-left corner in reference-frame
+  // pixels, e.g. patch_x120_y80.png.
+  function patchFilename(rect) {
+    return 'patch_x' + rect.x + '_y' + rect.y + '.png';
+  }
+
   // Human-readable Chinese reason text used by the UI.
   const REASON_TEXT_ZH = {
     'missing-marks': '标记不完整：每张图都需要按相同顺序标两个布景点',
@@ -181,6 +235,11 @@
     'bad-try-image': '试拍帧图片无效：不是可用的 PNG 或已损坏',
     'rejected-stale': '已被后续选择取代：只认最后一次选择',
     'server-error': '服务端校验失败，请稍后重试',
+    'patch-no-overlay': '尚无成功叠图，先整对换上再框选出片',
+    'patch-no-selection': '请先在叠图上拖拽框选手偶周围的一块',
+    'patch-too-small': '选框不足 1 像素，无法按参考帧像素网格裁切',
+    'patch-decode-failed': '重读试拍原图失败',
+    'patch-encode-failed': '补片 PNG 编码失败',
   };
 
   return {
@@ -192,6 +251,11 @@
     toCssMatrix,
     createSwapSession,
     createSlotRegistry,
+    clampNum,
+    normalizeRect,
+    clampRectToBounds,
+    snapRectToGrid,
+    patchFilename,
     REASON_TEXT_ZH,
   };
 });

@@ -176,4 +176,57 @@ function sessionlessBegin() {
   return sessionlessBegin.value;
 }
 
+test('normalizeRect handles reversed corners and clamps to bounds', () => {
+  const r = core.normalizeRect({ x: 120, y: 90 }, { x: 40, y: 20 });
+  assert.deepEqual(r, { x: 40, y: 20, w: 80, h: 70 });
+  const c = core.normalizeRect(
+    { x: -30, y: 10 }, { x: 500, y: 250 }, { width: 400, height: 300 }
+  );
+  assert.deepEqual(c, { x: 0, y: 10, w: 400, h: 240 });
+});
+
+test('clampRectToBounds intersects and rejects empty remainders', () => {
+  assert.deepEqual(
+    core.clampRectToBounds({ x: 250, y: 150, w: 100, h: 100 }, 300, 200),
+    { x: 250, y: 150, w: 50, h: 50 }
+  );
+  assert.equal(
+    core.clampRectToBounds({ x: 300, y: 150, w: 100, h: 100 }, 300, 200),
+    null,
+    'fully outside on x'
+  );
+  assert.equal(
+    core.clampRectToBounds({ x: 10, y: 10, w: 0.5, h: 50 }, 300, 200),
+    null,
+    'thinner than one pixel'
+  );
+});
+
+test('snapRectToGrid rounds edges onto the reference pixel grid', () => {
+  // Edges round independently: 40.2..240.4 -> 40..240, 19.6..159.4 -> 20..159.
+  assert.deepEqual(
+    core.snapRectToGrid({ x: 40.2, y: 19.6, w: 200.2, h: 139.8 }),
+    { x: 40, y: 20, w: 200, h: 139 }
+  );
+  // A thin box straddling a pixel boundary still snaps to 1 px wide; only a
+  // box whose edges round onto the SAME grid line is rejected.
+  assert.deepEqual(
+    core.snapRectToGrid({ x: 10.2, y: 10.2, w: 0.4, h: 9 }),
+    { x: 10, y: 10, w: 1, h: 9 }
+  );
+  assert.equal(core.snapRectToGrid({ x: 10.2, y: 10.2, w: 0.2, h: 9 }), null);
+  assert.deepEqual(
+    core.snapRectToGrid({ x: 5, y: 5, w: 1, h: 1 }),
+    { x: 5, y: 5, w: 1, h: 1 }
+  );
+});
+
+test('patchFilename carries the top-left corner in reference pixels', () => {
+  assert.equal(
+    core.patchFilename({ x: 120, y: 80, w: 64, h: 32 }),
+    'patch_x120_y80.png'
+  );
+  assert.equal(core.patchFilename({ x: 0, y: 0, w: 1, h: 1 }), 'patch_x0_y0.png');
+});
+
 console.log(`\n${passed} core tests passed`);

@@ -1,15 +1,21 @@
-// app.js — browser wiring: file picking, marking, overlay swap lifecycle.
+// app.js — browser wiring: file picking, marking, overlay swap lifecycle,
+// and patch (补片) export from the committed overlay.
 // All pure math/session/budget logic lives in overlay-core.js (OverlayCore).
 //
 // Decoded-image budget (hard requirement: <= 3 full-size decoded images at
-// once, including ones about to be displayed):
+// once, including ones about to be displayed — patch export counts too):
 //   * A full-size ImageBitmap is acquired only to paint a canvas, and is
 //     closed immediately afterwards, so the displayed overlay keeps no bitmap.
-//   * Previews and swap probes share one serial lock, so at most one transient
-//     bitmap exists at a time; a swap briefly holds its two new bitmaps
-//     together (peak 2), always within the cap of three.
-//   * Canvas backing stores are draw targets, not "decoded images", and the
-//     previews are deliberately downscaled.
+//   * Previews, swap probes and the patch re-decode share one serial lock, so
+//     at most one transient decode runs at a time; a swap briefly holds its
+//     two new bitmaps together (peak 2), always within the cap of three.
+//   * The patch export decodes the test-shot original under that same lock,
+//     paints the crop canvas, closes the bitmap, and only THEN encodes the
+//     PNG — so encoding never holds the lock and a pair swap can complete
+//     while a patch is still encoding.
+//   * Canvas backing stores (overlay layers, previews, the patch crop) are
+//     draw targets, not "decoded images", and the previews are deliberately
+//     downscaled.
 
 (function () {
   'use strict';
@@ -45,6 +51,12 @@
     infoRotate: document.getElementById('info-rotate'),
     infoTranslate: document.getElementById('info-translate'),
     infoResidual: document.getElementById('info-residual'),
+    selectionBox: document.getElementById('selection'),
+    exportPatch: document.getElementById('export-patch'),
+    retryPatch: document.getElementById('retry-patch'),
+    clearSelection: document.getElementById('clear-selection'),
+    patchState: document.getElementById('patch-state'),
+    patchStatus: document.getElementById('patch-status'),
   };
 
   // pending[role] = {
@@ -56,11 +68,26 @@
   // bitmaps are only held long enough to paint the two canvases, then closed;
   // what stays on screen lives in the canvas backing stores, so the steady
   // state holds ZERO full-size decoded images and a swap peaks at two.
-  // committed = { dims, marks, transform }
+  // committed = { dims, marks, transform, files }
+  // `files` are the original File handles (not decoded images): the patch
+  // export re-reads the test-shot original from here at export time.
   let committed = null;
   let previewSerial = { ref: 0, try: 0 };
   let tokenSerial = 0;
   const nextToken = (role) => 'tok-' + role + '-' + (++tokenSerial);
+
+  // ---------- patch-export state --------------------------------------------
+  // selection: {x, y, w, h} in REFERENCE-frame pixels (floats while dragging),
+  // or null. Survives opacity changes and window resizes; on a new committed
+  // pair it is intersected with the new reference bounds.
+  let selection = null;
+  let stageFit = 1; // CSS pixels per reference pixel, maintained by fitStage
+  let dragStart = null; // reference-pixel corner where the current drag began
+  // One patch at a time: while an export runs, further exports are refused.
+  let exportBusy = false;
+  // Snapshot of the last failed patch ({file, transform, rect, filename}) so
+  // it can be retried later — even after the overlay pair has been swapped.
+  let failedPatch = null;
 
   function setStatus(text, kind) {
     el.status.textContent = text || '';
@@ -293,6 +320,7 @@
     const { width, height } = committed.dims.ref;
     const available = el.stage.parentElement.clientWidth || width;
     const fit = Math.min(1, available / width);
+    stageFit = fit;
     el.stage.style.width = Math.round(width * fit) + 'px';
     el.stage.style.height = Math.round(height * fit) + 'px';
 
@@ -309,6 +337,7 @@
     el.layerTry.style.transform =
       'scale(' + fit + ') matrix(' +
       [mf.a, mf.b, mf.c, mf.d, mf.e, mf.f].map((n) => n.toFixed(6)).join(', ') + ')';
+    renderSelection();
   }
   window.addEventListener('resize', fitStage);
 
@@ -455,6 +484,9 @@
         try: pair.tryMarks.map((p) => ({ ...p })),
       },
       transform,
+      // Original File handles for the patch export's re-read of the test
+      // shot. File handles are not decoded images and hold no budget slot.
+      files: { ref: refFile, try: tryFile },
     };
     paintOverlay(refDecoded.bitmap, tryDecoded.bitmap);
     refDecoded.bitmap.close();
@@ -464,6 +496,15 @@
 
     session.commit(gen);
     renderCommitted();
+    // The box belongs to the reference frame's pixel grid: intersect it with
+    // the new frame's bounds (dropping it if it fell entirely outside).
+    if (selection) {
+      selection = core.clampRectToBounds(
+        selection, committed.dims.ref.width, committed.dims.ref.height
+      );
+    }
+    renderSelection();
+    updatePatchControls();
     setStatus(
       '整对换上成功：缩放 ' + transform.scale.toFixed(4) +
       ' ×，旋转 ' + transform.degrees.toFixed(2) + '°',
@@ -473,6 +514,221 @@
 
   el.apply.addEventListener('click', () => { void applySwap(); });
 
+  // ---------- patch export: box a region on the overlay, download a PNG -----
+
+  function setPatchStatus(text, kind) {
+    el.patchStatus.textContent = text || '';
+    el.patchStatus.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  // Position the rubber band from the reference-pixel selection through the
+  // current responsive fit.
+  function renderSelection() {
+    if (!selection || !committed) {
+      el.selectionBox.style.display = 'none';
+      return;
+    }
+    el.selectionBox.style.display = 'block';
+    el.selectionBox.style.left = (selection.x * stageFit) + 'px';
+    el.selectionBox.style.top = (selection.y * stageFit) + 'px';
+    el.selectionBox.style.width = (selection.w * stageFit) + 'px';
+    el.selectionBox.style.height = (selection.h * stageFit) + 'px';
+  }
+
+  function updatePatchControls() {
+    const snapped = selection && committed ? core.snapRectToGrid(selection) : null;
+    el.exportPatch.disabled = !(committed && snapped && !exportBusy);
+    el.retryPatch.hidden = !failedPatch;
+    el.retryPatch.disabled = exportBusy || !failedPatch;
+    el.clearSelection.disabled = !selection;
+    el.patchState.textContent = snapped
+      ? '选框 ' + snapped.w + '×' + snapped.h +
+        '，左上角 (' + snapped.x + ', ' + snapped.y + ')'
+      : '未框选';
+  }
+
+  // Pointer position -> reference-frame pixel, clamped to the frame so the
+  // box (and the filename coordinates) never leave the original pixel grid.
+  function stageToRefPoint(ev) {
+    const rect = el.stage.getBoundingClientRect();
+    const cssX = ev.clientX - rect.left;
+    const cssY = ev.clientY - rect.top;
+    return {
+      x: core.clampNum(cssX / stageFit, 0, committed.dims.ref.width),
+      y: core.clampNum(cssY / stageFit, 0, committed.dims.ref.height),
+    };
+  }
+
+  el.stage.addEventListener('pointerdown', (ev) => {
+    if (!committed) return;
+    dragStart = stageToRefPoint(ev);
+    selection = { x: dragStart.x, y: dragStart.y, w: 0, h: 0 };
+    if (el.stage.setPointerCapture && ev.pointerId != null) {
+      try { el.stage.setPointerCapture(ev.pointerId); } catch (_) { /* noop */ }
+    }
+    if (ev.preventDefault) ev.preventDefault();
+    renderSelection();
+    updatePatchControls();
+  });
+  el.stage.addEventListener('pointermove', (ev) => {
+    if (!dragStart || !committed) return;
+    selection = core.normalizeRect(
+      dragStart, stageToRefPoint(ev), committed.dims.ref
+    );
+    renderSelection();
+    updatePatchControls();
+  });
+  function finishDrag(ev, cancel) {
+    if (!dragStart) return;
+    const rect = cancel
+      ? null
+      : core.normalizeRect(dragStart, stageToRefPoint(ev), committed.dims.ref);
+    dragStart = null;
+    // A box must cover at least one reference pixel on both axes.
+    selection = rect && rect.w >= 1 && rect.h >= 1 ? rect : null;
+    renderSelection();
+    updatePatchControls();
+  }
+  el.stage.addEventListener('pointerup', (ev) => finishDrag(ev, false));
+  el.stage.addEventListener('pointercancel', (ev) => finishDrag(ev, true));
+
+  el.clearSelection.addEventListener('click', () => {
+    selection = null;
+    renderSelection();
+    updatePatchControls();
+  });
+
+  function canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      try {
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error('浏览器返回了空的 PNG 数据'));
+        }, 'image/png');
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  // Export one patch from a frozen snapshot: the pair and box as they were
+  // when the button was clicked. Later swaps never rewrite an in-flight or
+  // failed snapshot, so a retry still produces the ORIGINAL patch.
+  async function runExport(snapshot) {
+    if (exportBusy) return;
+    exportBusy = true;
+    failedPatch = null;
+    updatePatchControls();
+    setPatchStatus(
+      '正在重读试拍原图，按参考帧像素网格裁出 ' + snapshot.filename + '…',
+      'busy'
+    );
+    try {
+      // Phase A — full-size re-decode of the test-shot original, under the
+      // shared serial lock and the 3-image budget. The bitmap is painted onto
+      // the crop canvas and closed BEFORE the lock is released, so the lock
+      // (and the decoded image) is never held during encoding.
+      const patchCanvas = await withFullDecodeLock(async () => {
+        const token = nextToken('patch');
+        let bitmap;
+        try {
+          slots.acquire(token, '补片重读试拍原图');
+          bitmap = await createImageBitmap(snapshot.file);
+          const canvas = document.createElement('canvas');
+          canvas.width = snapshot.rect.w;
+          canvas.height = snapshot.rect.h;
+          const ctx = canvas.getContext('2d');
+          // Map test-shot pixels onto the reference grid, then shift the crop
+          // origin to (0,0). The canvas starts fully transparent: wherever the
+          // aligned test shot does not cover the box stays empty, and the
+          // shot's own alpha is preserved by drawImage.
+          const m = core.toCssMatrix(snapshot.transform);
+          ctx.setTransform(
+            m.a, m.b, m.c, m.d,
+            m.e - snapshot.rect.x, m.f - snapshot.rect.y
+          );
+          ctx.drawImage(bitmap, 0, 0);
+          return canvas;
+        } catch (err) {
+          err.patchPhase = 'decode';
+          throw err;
+        } finally {
+          if (bitmap) bitmap.close();
+          slots.release(token);
+        }
+      });
+
+      // Phase B — PNG encoding happens AFTER the lock is released, so a full
+      // pair swap can decode and commit while this patch is still encoding.
+      let blob;
+      try {
+        blob = await canvasToPngBlob(patchCanvas);
+      } catch (err) {
+        err.patchPhase = 'encode';
+        throw err;
+      }
+      downloadBlob(blob, snapshot.filename);
+      setPatchStatus(
+        '补片已导出：' + snapshot.filename +
+        '（' + snapshot.rect.w + '×' + snapshot.rect.h + '，透明底）',
+        'ok'
+      );
+    } catch (err) {
+      // Keep the exact snapshot: the same patch can be retried later, even
+      // after the overlay pair has been swapped out from under it.
+      failedPatch = snapshot;
+      const code = err.patchPhase === 'encode'
+        ? 'patch-encode-failed'
+        : 'patch-decode-failed';
+      setPatchStatus(reasonText(code, err.message) + '；可点“重试补片”', 'error');
+    } finally {
+      exportBusy = false;
+      updatePatchControls();
+    }
+  }
+
+  el.exportPatch.addEventListener('click', () => {
+    if (exportBusy) return; // one patch at a time
+    if (!committed) {
+      setPatchStatus(reasonText('patch-no-overlay'), 'error');
+      return;
+    }
+    if (!selection) {
+      setPatchStatus(reasonText('patch-no-selection'), 'error');
+      return;
+    }
+    const rect = core.snapRectToGrid(selection);
+    if (!rect) {
+      setPatchStatus(reasonText('patch-too-small'), 'error');
+      return;
+    }
+    // Freeze the pair and the box as of this click.
+    void runExport({
+      file: committed.files.try,
+      transform: { ...committed.transform },
+      rect,
+      filename: core.patchFilename(rect),
+    });
+  });
+
+  el.retryPatch.addEventListener('click', () => {
+    if (exportBusy || !failedPatch) return;
+    void runExport(failedPatch);
+  });
+
+  updatePatchControls();
+
   // Expose internals for automated self-tests (harmless in normal use).
   window.__overlay = {
     core,
@@ -480,6 +736,10 @@
     get session() { return session; },
     get pending() { return pending; },
     get committed() { return committed; },
+    get selection() { return selection; },
+    get failedPatch() { return failedPatch; },
+    get exportBusy() { return exportBusy; },
+    get stageFit() { return stageFit; },
     applySwap,
   };
 })();
