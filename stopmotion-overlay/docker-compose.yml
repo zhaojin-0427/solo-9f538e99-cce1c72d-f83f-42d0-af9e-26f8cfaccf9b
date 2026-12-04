@@ -1,0 +1,12 @@
+services:
+  stopmotion-overlay:
+    build: .
+    image: stopmotion-overlay:latest
+    container_name: stopmotion-overlay
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    # Read-only root filesystem: uploads are validated in memory and discarded.
+    read_only: true
+    tmpfs:
+      - /tmp

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>定格动画叠图对位</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+<header>
+  <h1>定格动画补拍 · 叠图对位</h1>
+  <p class="subtitle">各选两张本地 PNG，按相同顺序在每张图上点两个布景点；试拍帧经平移、旋转、等比缩放叠到参考帧上。</p>
+</header>
+
+<main>
+  <section class="picker" aria-label="选片与标记">
+    <div class="panel" id="panel-ref">
+      <h2>① 参考帧</h2>
+      <input type="file" id="file-ref" accept="image/png" aria-label="选择参考帧 PNG">
+      <div class="canvas-wrap">
+        <canvas id="canvas-ref" width="360" height="240"></canvas>
+        <p class="hint" id="hint-ref">未选片</p>
+      </div>
+      <div class="panel-actions">
+        <button type="button" id="clear-ref" disabled>清除标记</button>
+        <span class="mark-state" id="marks-ref">标记 0/2</span>
+      </div>
+    </div>
+
+    <div class="panel" id="panel-try">
+      <h2>② 试拍帧</h2>
+      <input type="file" id="file-try" accept="image/png" aria-label="选择试拍帧 PNG">
+      <div class="canvas-wrap">
+        <canvas id="canvas-try" width="360" height="240"></canvas>
+        <p class="hint" id="hint-try">未选片</p>
+      </div>
+      <div class="panel-actions">
+        <button type="button" id="clear-try" disabled>清除标记</button>
+        <span class="mark-state" id="marks-try">标记 0/2</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="controls" aria-label="操作">
+    <ol class="steps">
+      <li>两张图分别选择本地 PNG（仅在浏览器内读取，不上传留存）。</li>
+      <li>在每张图上按 <b>相同顺序</b> 点两个布景点（先点 1，再点 2）。</li>
+      <li>点“整对换上”；换片期间旧叠图保留，透明度随时可调。</li>
+    </ol>
+    <div class="control-row">
+      <button type="button" id="apply" disabled>整对换上</button>
+      <label class="opacity">
+        叠图透明度
+        <input type="range" id="opacity" min="0" max="100" value="55" disabled>
+        <span id="opacity-value">55%</span>
+      </label>
+    </div>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="stage-section" aria-label="叠图结果">
+    <h2>叠图（下层参考帧，上层试拍帧）</h2>
+    <div id="stage" class="stage empty">
+      <div class="stage-placeholder">尚无成功叠图</div>
+      <canvas id="layer-ref" class="layer layer-ref" aria-label="参考帧"></canvas>
+      <canvas id="layer-try" class="layer layer-try" aria-label="试拍帧（已变换）"></canvas>
+    </div>
+    <dl class="transform-info" id="transform-info" hidden>
+      <div><dt>等比缩放</dt><dd id="info-scale">—</dd></div>
+      <div><dt>旋转</dt><dd id="info-rotate">—</dd></div>
+      <div><dt>平移 (px)</dt><dd id="info-translate">—</dd></div>
+      <div><dt>对位残差 (px)</dt><dd id="info-residual">—</dd></div>
+    </dl>
+  </section>
+</main>
+
+<script src="{{ url_for('static', filename='overlay-core.js') }}"></script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
